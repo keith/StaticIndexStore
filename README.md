@@ -37,14 +37,15 @@ you'd normally include dependencies.
 To create a new release for this project follow these steps:
 
 - Clone [`apple/llvm-project`](https://github.com/apple/llvm-project)
-  and checkout the branch you want to build from
+  and checkout the `swift-<version>-RELEASE` tag you want to build from
 - Cherry pick the most recent commit from the releases page, or use the
   `example.patch` checked into this repo as a starting point
 - Create a `build` directory in the root of the repo
 - Run cmake with something like `cmake ../llvm -G Ninja
   -DLLVM_ENABLE_PROJECTS='clang;clang-tools-extra'
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
-  -DLLVM_ENABLE_LTO=Thin -DCMAKE_OSX_ARCHITECTURES='x86_64;arm64'`
+  -DLLVM_ENABLE_LTO=Thin -DCMAKE_OSX_ARCHITECTURES='x86_64;arm64'
+  -DLLVM_ENABLE_ZLIB=FORCE_ON`
 - Run `ninja libIndexStore.dylib`
 - Run `create-xcframework.sh binary` to create the combined framework
 

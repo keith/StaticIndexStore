@@ -1,0 +1,95 @@
+on:
+  workflow_dispatch:
+    inputs:
+      swift_version:
+        description: 'The Swift release to build from, ex: 6.4.0'
+        required: true
+        type: string
+      tag:
+        description: 'The new version to tag, ex: 6.4'
+        required: true
+        type: string
+      runner:
+        description: 'The macOS runner image with the matching Xcode, ex: xcode-27'
+        required: true
+        type: string
+
+name: Build
+run-name: Build ${{ inputs.tag }} from swift-${{ inputs.swift_version }} on ${{ inputs.runner }}
+
+jobs:
+  build:
+    name: Build libIndexStore
+    runs-on: ${{ inputs.runner }}
+    steps:
+    - name: Check out source code
+      uses: actions/checkout@v7
+
+    - name: Clone apple/llvm-project and check out the tag
+      uses: actions/checkout@v7
+      with:
+        repository: apple/llvm-project
+        ref: swift-${{ inputs.swift_version }}-RELEASE
+        path: llvm-project
+        fetch-depth: 1
+
+    - name: Install build dependencies
+      run: brew install ninja
+
+    - name: Use example.patch
+      run: git -C llvm-project apply "$GITHUB_WORKSPACE/example.patch"
+
+    - name: Create a build directory in the root of the repo
+      run: mkdir llvm-project/build
+
+    - name: Run cmake
+      working-directory: llvm-project/build
+      run: |
+        cmake ../llvm -G Ninja \
+          -DLLVM_ENABLE_PROJECTS='clang;clang-tools-extra' \
+          -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+          -DLLVM_ENABLE_LTO=Thin -DCMAKE_OSX_ARCHITECTURES='x86_64;arm64' \
+          -DLLVM_ENABLE_ZLIB=FORCE_ON
+
+    - name: Run ninja libIndexStore.dylib
+      working-directory: llvm-project/build
+      run: ninja libIndexStore.dylib
+
+    - name: Run create-xcframework.sh binary
+      run: ./create-xcframework.sh llvm-project/build/lib/libIndexStore.dylib
+
+    - name: Test
+      run: |
+        for arch in x86_64 arm64; do
+          lipo llvm-project/build/lib/libIndexStore.dylib -verify_arch "$arch"
+        done
+
+        smoke_dir="$RUNNER_TEMP/smoke"
+        mkdir -p "$smoke_dir"
+        echo 'void foo(int *p);' > "$smoke_dir/input.c"
+        xcrun clang -fsyntax-only -index-store-path "$smoke_dir/index" -index-store-compress "$smoke_dir/input.c"
+        unit=$(ls "$smoke_dir/index/v5/units")
+        if [[ "$(head -c5 "$smoke_dir/index/v5/units/$unit")" != CIDXU ]]; then
+          echo "error: expected a compressed unit" >&2
+          exit 1
+        fi
+
+        xcrun clang -I llvm-project/clang/include .github/smoke.c llvm-project/build/lib/libIndexStore.dylib \
+          -Wl,-dead_strip -o "$smoke_dir/smoke"
+        "$smoke_dir/smoke" "$smoke_dir/index" "$unit" input.c
+
+    - name: Generate notes
+      run: |
+        ./.github/generate-notes.sh "$TAG" "$SWIFT_VERSION" libIndexStore.xcframework.zip > notes.md
+        cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      env:
+        TAG: ${{ inputs.tag }}
+        SWIFT_VERSION: ${{ inputs.swift_version }}
+
+    - name: Upload release files
+      uses: actions/upload-artifact@v7
+      with:
+        name: libIndexStore
+        path: |
+          libIndexStore.xcframework.zip
+          notes.md
